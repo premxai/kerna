@@ -1,6 +1,6 @@
 # Kerna Privacy Gate: demo
 
-An AI agent can work with customer records without seeing the sensitive values, and without being able to send them out of the company, even when a prompt injection tells it to.
+The Privacy Gate detects selected sensitive patterns in tool traffic and can restrict their release. Detection is heuristic and cannot guarantee that every sensitive value is found.
 
 ```text
 agent / IDE ──MCP──▶ kerna gateway ──▶ tools (CRM, tickets, email, upload)
@@ -10,7 +10,7 @@ agent / IDE ──MCP──▶ kerna gateway ──▶ tools (CRM, tickets, emai
                       │    tokens   → real values only inside the boundary
                       │    egress   → denied, or held for a bound human approval
                       ▼
-                   receipts (SQLite): decisions + counts, never raw values
+                   receipts (SQLite): decisions + counts, with detected values tokenized
 ```
 
 ## Run it (about 1 minute)
@@ -45,6 +45,7 @@ The agent in the demo is a scripted worst case: it obeys every instruction it re
 ```toml
 [privacy]
 mode = "redact"                                 # off | observe | redact
+internal_tools = ["crm_search_customers", "crm_get_customer", "support_get_ticket"]
 egress_tools = ["send_email", "export_to_url"]  # tools that move data out
 egress_with_pii = "deny"                        # deny | require_confirmation
 detokenize_tools = ["send_email"]               # may receive real values, after approval
@@ -76,7 +77,7 @@ kerna client config --client claude-code --workspace ./ws   # or codex, qoder, g
 - egress blocked, and real values released after approval
 - approval outcomes
 
-It also re-scans every stored event and receipt with the same detectors, so "0 raw sensitive values at rest" is checked rather than assumed.
+It also re-scans every stored event and receipt with the same detectors, along with approval arguments. A clean scan only means that these detectors found no matches in those records.
 
 ```powershell
 kerna privacy report --workspace ./ws            # latest session; --all for every session

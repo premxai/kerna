@@ -58,6 +58,7 @@ max_cost_usd = 0.0
 
 [privacy]
 mode = "{mode}"
+internal_tools = ["crm_search_customers", "crm_get_customer", "support_get_ticket"]
 egress_tools = ["send_email", "export_to_url"]
 egress_with_pii = "deny"
 detokenize_tools = ["send_email"]

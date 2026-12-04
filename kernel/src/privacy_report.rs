@@ -1,9 +1,9 @@
 //! `kerna privacy report`: what the Privacy Gate did in a gateway session,
 //! rebuilt from the durable events, receipts and approvals alone.
 //!
-//! The gate never stores sensitive values, only counts, kinds and tokens, so
-//! this report reads those. It also re-scans every stored event payload and
-//! receipt preview with the same detectors, so "0 raw values at rest" is
+//! Detected values are tokenized before audit records are written; detection is heuristic.
+//! This report re-scans stored event payloads, approval arguments and
+//! receipt previews with the same detectors; a clean result is
 //! checked, not assumed. `--check` turns that into an exit code for CI.
 
 use crate::config::Config;
@@ -108,6 +108,7 @@ pub struct SessionData {
     /// (approval id, tool, status) as stored in `pending_approvals`.
     pub approvals: Vec<(String, String, String)>,
     pub receipt_previews: Vec<String>,
+    pub approval_arguments: Vec<String>,
 }
 
 /// Kind counts from a `privacy.redacted`/`privacy.observed` payload:
@@ -170,6 +171,11 @@ pub fn build(sessions: &[SessionData], privacy_mode: &str) -> Report {
                 "expired" => report.approvals.expired += 1,
                 _ => report.approvals.pending += 1,
             }
+        }
+        for args in &session.approval_arguments {
+            let value =
+                serde_json::from_str::<Value>(args).unwrap_or_else(|_| Value::String(args.clone()));
+            report.raw_values_at_rest += pii::total(&pii::scan_value(&value));
         }
         for preview in &session.receipt_previews {
             report.receipts_scanned += 1;
@@ -443,14 +449,14 @@ pub fn render(r: &Report, limit: usize) -> String {
     ));
     let audit = if r.raw_values_at_rest == 0 {
         style(format!(
-            "0 raw sensitive values at rest ✓ ({} events, {} receipts re-scanned)",
+            "0 detected sensitive values in scanned records ✓ ({} events, {} receipts re-scanned)",
             r.events_scanned, r.receipts_scanned
         ))
         .green()
         .to_string()
     } else {
         style(format!(
-            "{} raw sensitive values found at rest ({} events, {} receipts re-scanned)",
+            "{} detected sensitive values in scanned records ({} events, {} receipts re-scanned)",
             r.raw_values_at_rest, r.events_scanned, r.receipts_scanned
         ))
         .red()
@@ -517,6 +523,7 @@ pub fn load(memory: &MemoryEngine, task: Option<&str>, all: bool) -> Result<Vec<
         }
         sessions.push(SessionData {
             approvals: memory.approval_statuses(&task_id)?,
+            approval_arguments: memory.approval_arguments(&task_id)?,
             receipt_previews: receipts
                 .iter()
                 .filter(|r| r.task_id == task_id)
@@ -638,6 +645,7 @@ mod tests {
             events,
             approvals: vec![("aaaaaaaa-1111".into(), "send_email".into(), "used".into())],
             receipt_previews: vec!["{\"email\":\"[EMAIL_1]\"}".to_string()],
+            approval_arguments: vec![],
         }
     }
 
@@ -676,8 +684,10 @@ mod tests {
             json!({"arguments": {"to": "ana@example.com"}}),
         ));
         s.receipt_previews.push("ssn 900-12-3456".to_string());
+        s.approval_arguments
+            .push(r#"{"to":"bob@example.com"}"#.into());
         let r = build(&[s], "off");
-        assert_eq!(r.raw_values_at_rest, 2);
+        assert_eq!(r.raw_values_at_rest, 3);
     }
 
     #[test]
@@ -688,7 +698,7 @@ mod tests {
             "KERNA PRIVACY GATE",
             "1 blocked by privacy",
             "3 sensitive values redacted in 1 tool results",
-            "0 raw sensitive values at rest ✓",
+            "0 detected sensitive values in scanned records ✓",
             "✗ BLOCKED",
             "export_to_url",
             "█",

@@ -682,7 +682,7 @@ impl Gateway {
                     let approval_id = match self.memory.create_gateway_approval(
                         self.task_id,
                         &tool_name,
-                        &canonical_json(&arguments),
+                        &canonical_json(&logged_arguments),
                         &binding,
                     ) {
                         Ok(id) => id,
@@ -1475,6 +1475,7 @@ mod tests {
         config.privacy = crate::pii::PrivacyConfig {
             mode: crate::pii::PrivacyMode::Redact,
             egress_tools: vec!["send_email".into(), "export_to_url".into()],
+            internal_tools: vec!["crm_search_customers".into(), "crm_get_customer".into()],
             egress_with_pii: crate::pii::EgressAction::Deny,
             detokenize_tools: vec!["send_email".into()],
             ..Default::default()
@@ -1605,6 +1606,12 @@ mod tests {
         let sent = gw.handle_tool_call(email).await;
         assert_eq!(sent["structuredContent"]["delivered"], true, "{sent:?}");
 
+        // Raw values in an approval must not be written to the approval table.
+        let raw_held = gw.handle_tool_call(json!({"name": "send_email", "arguments": {"to": "private@example.com", "body": "hello"}})).await;
+        assert_eq!(raw_held["isError"], true);
+        let approval_rows = memory.approval_arguments(&gw.task_id.to_string()).unwrap();
+        assert!(!approval_rows.join(" ").contains("private@example.com"));
+
         // 5. Nothing durable holds a raw value.
         let events = memory.get_events(&gw.task_id.to_string()).unwrap();
         let dump = serde_json::to_string(
@@ -1639,6 +1646,7 @@ mod tests {
                 task_id: gw.task_id.to_string(),
                 events,
                 approvals: memory.approval_statuses(&gw.task_id.to_string()).unwrap(),
+                approval_arguments: memory.approval_arguments(&gw.task_id.to_string()).unwrap(),
                 receipt_previews: Vec::new(),
             }],
             "redact",

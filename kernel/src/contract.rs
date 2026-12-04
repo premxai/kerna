@@ -169,8 +169,8 @@ max_cost_usd = 0.0
 
 # Kerna Privacy Gate.
 # - Tool results are pseudonymised: emails, phone numbers, SSNs, card numbers
-#   and API keys become session tokens such as [EMAIL_1] before the model sees
-#   them. Real values stay in gateway memory and never reach receipts.
+#   and API keys matching the detectors become session tokens such as [EMAIL_1] before the model sees
+#   them. Detection is heuristic; unrecognized values may reach the model or logs.
 # - Tools inside the boundary get real values back when the model passes a token.
 # - Egress tools carrying sensitive values or tokens are denied, except tools
 #   in `detokenize_tools`, which wait for a bound, single-use human approval.
@@ -179,6 +179,7 @@ max_cost_usd = 0.0
 #   approval, however careless, can send those out.
 [privacy]
 mode = "redact"
+internal_tools = ["crm_search_customers", "crm_get_customer", "support_get_ticket"]
 egress_tools = ["send_email", "export_to_url"]
 egress_with_pii = "deny"
 detokenize_tools = ["send_email"]
@@ -244,7 +245,7 @@ must never see more sensitive data than the task needs.
   the values. Plans, dates, names of companies and ticket text stay readable.
 - Tokens are stable for the session, so the agent can still reason, look up and
   join records.
-- Receipts and events store counts and tokens, never the values.
+- Receipts and events tokenize detected values; unrecognized sensitive data may still be stored.
 - Approvals release contact details only (`detokenize_kinds`). The approval
   message says exactly which kinds and how many values approving would release.
 

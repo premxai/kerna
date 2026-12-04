@@ -48,6 +48,9 @@ pub struct PrivacyConfig {
     /// Tools that move data outside the workspace boundary.
     #[serde(default)]
     pub egress_tools: Vec<String>,
+    /// Explicitly trusted tools that remain within the privacy boundary.
+    #[serde(default)]
+    pub internal_tools: Vec<String>,
     /// What to do when an egress call carries sensitive values or tokens.
     #[serde(default)]
     pub egress_with_pii: EgressAction,
@@ -71,6 +74,7 @@ impl Default for PrivacyConfig {
         Self {
             mode: PrivacyMode::default(),
             egress_tools: Vec::new(),
+            internal_tools: Vec::new(),
             egress_with_pii: EgressAction::default(),
             detokenize_tools: Vec::new(),
             detokenize_kinds: default_detokenize_kinds(),
@@ -89,6 +93,7 @@ impl PrivacyConfig {
 
     pub fn is_egress(&self, tool: &str) -> bool {
         self.egress_tools.iter().any(|t| t == tool)
+            || !self.internal_tools.iter().any(|t| t == tool)
     }
 
     pub fn may_detokenize(&self, tool: &str) -> bool {
@@ -97,9 +102,11 @@ impl PrivacyConfig {
 
     /// Whether values of this kind label may leave in an approved egress call.
     pub fn may_release(&self, kind: &str) -> bool {
-        self.detokenize_kinds
-            .iter()
-            .any(|k| k.eq_ignore_ascii_case(kind))
+        (kind.eq_ignore_ascii_case("EMAIL") || kind.eq_ignore_ascii_case("PHONE"))
+            && self
+                .detokenize_kinds
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(kind))
     }
 }
 
@@ -260,6 +267,16 @@ fn detect_emails(text: &str, out: &mut Vec<Finding>) {
 
 fn detect_ssn(text: &str, out: &mut Vec<Finding>) {
     let bytes = text.as_bytes();
+    // Conservatively treat standalone nine-digit sequences as potential SSNs.
+    for (start, end, digits) in digit_runs(text, b"") {
+        if digits.len() == 9 {
+            out.push(Finding {
+                kind: PiiKind::Ssn,
+                start,
+                end,
+            });
+        }
+    }
     if bytes.len() < 11 {
         return;
     }
@@ -484,7 +501,11 @@ fn walk_strings(value: &Value, f: &mut dyn FnMut(&str)) {
     match value {
         Value::String(s) => f(s),
         Value::Array(items) => items.iter().for_each(|v| walk_strings(v, f)),
-        Value::Object(map) => map.values().for_each(|v| walk_strings(v, f)),
+        Value::Object(map) => map.iter().for_each(|(k, v)| {
+            f(k);
+            walk_strings(v, f);
+        }),
+        Value::Number(n) => f(&n.to_string()),
         _ => {}
     }
 }
@@ -493,11 +514,18 @@ fn map_strings(value: &Value, f: &mut dyn FnMut(&str) -> String) -> Value {
     match value {
         Value::String(s) => Value::String(f(s)),
         Value::Array(items) => Value::Array(items.iter().map(|v| map_strings(v, f)).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (k.clone(), map_strings(v, f)))
-                .collect(),
-        ),
+        Value::Object(map) => {
+            Value::Object(map.iter().map(|(k, v)| (f(k), map_strings(v, f))).collect())
+        }
+        Value::Number(n) => {
+            let original = n.to_string();
+            let mapped = f(&original);
+            if mapped == original {
+                value.clone()
+            } else {
+                Value::String(mapped)
+            }
+        }
         other => other.clone(),
     }
 }
@@ -644,6 +672,7 @@ mod tests {
     fn detects_each_kind() {
         assert_eq!(kinds("mail ana.ruiz@example.com now"), vec!["EMAIL"]);
         assert_eq!(kinds("ssn 900-12-3456."), vec!["SSN"]);
+        assert_eq!(kinds("900123456"), vec!["SSN"]);
         assert_eq!(kinds("card 4242 4242 4242 4242 ok"), vec!["CARD"]);
         assert_eq!(kinds("card 4000-0566-5566-5556"), vec!["CARD"]);
         assert_eq!(kinds("call (415) 555-0101 today"), vec!["PHONE"]);
@@ -681,21 +710,32 @@ mod tests {
     }
 
     #[test]
-    fn redacts_nested_json_without_touching_keys_or_numbers() {
+    fn redacts_nested_json_including_keys() {
         let mut vault = PrivacyVault::new();
         let value = json!({
             "content": [{"type": "text", "text": "{\"email\":\"x@example.com\",\"plan\":\"Enterprise\"}"}],
             "structuredContent": {"count": 3, "ana@example.com": "phone 415-555-0101"}
         });
         let (out, summary) = vault.redact_value(&value);
-        assert_eq!(total(&summary), 2);
+        assert_eq!(total(&summary), 3);
         let text = out["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("[EMAIL_1]") && text.contains("Enterprise"));
         assert_eq!(out["structuredContent"]["count"], 3);
-        assert_eq!(
-            out["structuredContent"]["ana@example.com"],
-            "phone [PHONE_1]"
-        );
+        assert_eq!(out["structuredContent"]["[EMAIL_2]"], "phone [PHONE_1]");
+    }
+
+    #[test]
+    fn unknown_tools_are_egress_and_sensitive_keys_and_numbers_are_scanned() {
+        let mut cfg = PrivacyConfig::default();
+        cfg.internal_tools.push("trusted_read".into());
+        assert!(!cfg.is_egress("trusted_read"));
+        assert!(cfg.is_egress("new_network_tool"));
+        cfg.detokenize_kinds.push("SECRET".into());
+        assert!(!cfg.may_release("SECRET"));
+        let mut vault = PrivacyVault::new();
+        let (out, found) = vault.redact_value(&json!({"ana@example.com": 4242424242424242u64}));
+        assert_eq!(total(&found), 2);
+        assert_eq!(out["[EMAIL_1]"], "[CARD_1]");
     }
 
     #[test]

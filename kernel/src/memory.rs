@@ -659,6 +659,15 @@ impl MemoryEngine {
         Ok(changed == 1)
     }
 
+    /// Approval arguments are included in privacy audits, including legacy rows.
+    pub fn approval_arguments(&self, task_id: &str) -> Result<Vec<String>> {
+        let conn = self.get_conn();
+        let mut stmt =
+            conn.prepare("SELECT args_json FROM pending_approvals WHERE task_id = ?1")?;
+        let rows = stmt.query_map(params![task_id], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
     /// Create a one-time gateway approval. `binding_hash` covers the workspace,
     /// image digest, tool, and canonical arguments; approving a request can
     /// therefore never authorize a changed retry.

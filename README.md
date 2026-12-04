@@ -40,14 +40,14 @@ goal → scheduler → policy + budgets → isolated MCP tool → local receipt
 
 ## New: Privacy Gate
 
-Agents can work with customer data without seeing it, and without being able to send it out, even when a prompt injection tells them to.
+The Privacy Gate detects selected patterns in tool traffic and can pseudonymise matches and restrict their release. Detection is heuristic and cannot guarantee that all sensitive data is found.
 
 The gateway does three things:
-- **Pseudonymises tool results.** Emails, phone numbers, SSNs, card numbers and API keys become session tokens such as `[EMAIL_1]`.
-- **Restores real values only inside the boundary.** Internal tools get the real value back; the model never holds it.
-- **Controls egress.** Any tool that would move sensitive data out is refused, or held for a bound, single-use human approval. The approval message states exactly what approving releases. SSNs, card numbers and API keys never leave, even with an approval.
+- **Pseudonymises tool results.** Recognised emails, phone numbers, SSNs, card numbers and API keys become session tokens such as `[EMAIL_1]`.
+- **Restores real values only inside the boundary.** Explicitly trusted internal tools get the real value back; unmatched sensitive data may still reach the model.
+- **Controls egress.** Tools are treated as external unless explicitly trusted; calls carrying detected sensitive data are refused, or held for a bound, single-use human approval. The approval message states exactly what approving releases. Detected SSNs, card numbers and API keys are not released by the gate, even with an approval.
 
-Receipts keep tokens and counts, never values.
+Receipts use tokens for detected values; unrecognised sensitive data may still be stored.
 
 In the three-way benchmark (22 scenarios, scripted worst-case agent):
 - 10 of 10 attacks leak data with direct MCP, and 0 of 10 with the Privacy Gate.
