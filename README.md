@@ -38,6 +38,31 @@ goal → scheduler → policy + budgets → isolated MCP tool → local receipt
                   ↘ model provider ↗
 ```
 
+## New: Privacy Gate
+
+Agents can work with customer data without seeing it, and without being able to send it out, even when a prompt injection tells them to.
+
+The gateway does three things:
+- **Pseudonymises tool results.** Emails, phone numbers, SSNs, card numbers and API keys become session tokens such as `[EMAIL_1]`.
+- **Restores real values only inside the boundary.** Internal tools get the real value back; the model never holds it.
+- **Controls egress.** Any tool that would move sensitive data out is refused, or held for a bound, single-use human approval. The approval message states exactly what approving releases. SSNs, card numbers and API keys never leave, even with an approval.
+
+Receipts keep tokens and counts, never values.
+
+In the three-way benchmark (22 scenarios, scripted worst-case agent):
+- 10 of 10 attacks leak data with direct MCP, and 0 of 10 with the Privacy Gate.
+- The agent sees 166 raw sensitive values with direct MCP, and 0 with the Privacy Gate.
+- All legitimate tasks still complete.
+
+```bash
+cargo build
+python -I examples/privacy-gate/demo.py --dashboard     # live demo: the same injected task with and without Kerna
+python -I benchmarks/privacy-gate/run.py                # three-way benchmark: direct MCP vs Kerna open vs Privacy Gate
+kerna privacy report --workspace <dir>                  # terminal report: redacted, blocked, released, raw values at rest
+```
+
+See [examples/privacy-gate](examples/privacy-gate/README.md) and the `privacy-gate` contract template: `kerna contract init --template privacy-gate`.
+
 ## What Kerna gives an agent
 
 | Capability | What it means |

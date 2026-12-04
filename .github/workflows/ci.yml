@@ -91,6 +91,17 @@ jobs:
       if: matrix.os == 'ubuntu-latest'
       run: node benchmarks/kerna-trust/run.mjs --out reports/kerna-trust/ci.json
 
+    # Privacy Gate: the same prompt-injected workflow with and without Kerna.
+    # Fails the build if the injected export is not blocked through the gateway.
+    - name: Privacy Gate demo (direct MCP vs Kerna)
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        mkdir -p reports
+        python -I examples/privacy-gate/demo.py --fast --kerna target/debug/kerna </dev/null | tee reports/privacy-gate-demo.txt
+        grep -q "export BLOCKED; 0 values left; 0 raw values reached the model" reports/privacy-gate-demo.txt
+        # The audit log itself must hold no raw sensitive value (exit 1 if it does).
+        target/debug/kerna privacy report --check --workspace "$(python -I -c 'import os, tempfile; print(os.path.join(tempfile.gettempdir(), "kerna-privacy-demo"))')"
+
     - name: Run official MCP core client conformance
       if: matrix.os == 'ubuntu-latest'
       run: node benchmarks/mcp-conformance/run.mjs --out reports/mcp-conformance/ci

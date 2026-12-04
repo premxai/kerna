@@ -23,7 +23,7 @@ pub enum WireProtocol {
 }
 
 /// A fully resolved provider ready to call.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedProvider {
     pub name: String,
     pub protocol: WireProtocol,
@@ -54,17 +54,39 @@ pub struct LocalModel {
     pub modified_at: Option<String>,
 }
 
+/// Never print the credential: test failures and logs must not leak keys.
+impl std::fmt::Debug for ResolvedProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let api_key = if self.api_key.is_empty() {
+            "<empty>"
+        } else {
+            "<redacted>"
+        };
+        f.debug_struct("ResolvedProvider")
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("base_url", &self.base_url)
+            .field("api_key", &api_key)
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
 impl ResolvedProvider {
     /// True when the endpoint is on the local machine (loopback host).
     /// Used to enforce `--privacy local-only` and to waive the API-key
-    /// requirement for local runtimes like Ollama.
+    /// requirement for local runtimes like Ollama. The host is parsed and
+    /// matched exactly, so `http://localhost.evil.com` is not local.
     pub fn is_local(&self) -> bool {
-        let lower = self.base_url.to_lowercase();
-        lower.contains("://localhost")
-            || lower.contains("://127.0.0.1")
-            || lower.contains("://0.0.0.0")
-            || lower.contains("://[::1]")
-            || lower.contains("://host.docker.internal")
+        reqwest::Url::parse(&self.base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+            .is_some_and(|host| {
+                matches!(
+                    host.as_str(),
+                    "localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0" | "host.docker.internal"
+                )
+            })
     }
 }
 
@@ -437,12 +459,19 @@ pub fn resolve(
         .unwrap_or_else(|| "gpt-4o-mini".to_string());
 
     // Prefer the selected provider's declared environment variable. A global
-    // OpenAI key must never silently become the credential for a route that
-    // selected another provider.
+    // key (`llm_api_key`) must never silently become the credential for a route
+    // that selected another provider: it only backs the configured
+    // `llm_provider`. A key passed specifically for this provider is honored.
+    let is_global_key = !api_key.is_empty() && api_key == config.llm_api_key;
+    let fallback_key = if is_global_key && provider_name != config.llm_provider {
+        String::new()
+    } else {
+        api_key.to_string()
+    };
     let provider_key = std::env::var(api_key_env_for(config, provider_name))
         .ok()
         .filter(|key| !key.is_empty())
-        .unwrap_or_else(|| api_key.to_string());
+        .unwrap_or(fallback_key);
     let resolved = ResolvedProvider {
         name: provider_name.to_string(),
         protocol,
@@ -536,11 +565,83 @@ mod tests {
         assert_eq!(r.protocol, WireProtocol::OpenAiCompat);
     }
 
+    /// A remote provider whose key env var is surely unset, so tests never
+    /// depend on (or print) the developer's ambient API keys.
+    fn hermetic_remote(cfg: &mut Config, name: &str) {
+        cfg.providers.insert(
+            name.to_string(),
+            ProviderConfig {
+                provider_type: "openai_compatible".to_string(),
+                api_key_env: Some("KERNA_TEST_SURELY_UNSET_API_KEY_7F3A".to_string()),
+                default_model: "m".to_string(),
+                base_url: Some("https://api.example.invalid/v1".to_string()),
+            },
+        );
+    }
+
     #[test]
     fn remote_provider_without_key_errors() {
-        let cfg = base_config();
-        let err = resolve(&cfg, "openai", None, "").unwrap_err();
+        let mut cfg = base_config();
+        hermetic_remote(&mut cfg, "remote-x");
+        let err = resolve(&cfg, "remote-x", None, "").unwrap_err();
         assert!(err.to_string().contains("No API key"));
+    }
+
+    #[test]
+    fn global_key_only_backs_the_global_provider() {
+        let mut cfg = base_config();
+        hermetic_remote(&mut cfg, "remote-x");
+        hermetic_remote(&mut cfg, "remote-y");
+        cfg.llm_provider = "remote-x".to_string();
+        cfg.llm_api_key = "global-key".to_string();
+        let ok = resolve(&cfg, "remote-x", None, "global-key").unwrap();
+        assert_eq!(ok.api_key, "global-key");
+        let err = resolve(&cfg, "remote-y", None, "global-key").unwrap_err();
+        assert!(err.to_string().contains("No API key"));
+        // A key passed specifically for another provider (e.g. a fallback key) is honored.
+        let fb = resolve(&cfg, "remote-y", None, "fallback-key").unwrap();
+        assert_eq!(fb.api_key, "fallback-key");
+    }
+
+    #[test]
+    fn debug_output_redacts_api_key() {
+        let mut cfg = base_config();
+        hermetic_remote(&mut cfg, "remote-x");
+        let r = resolve(&cfg, "remote-x", None, "sk-super-secret").unwrap();
+        let printed = format!("{r:?}");
+        assert!(!printed.contains("sk-super-secret"));
+        assert!(printed.contains("<redacted>"));
+    }
+
+    #[test]
+    fn is_local_matches_exact_hosts_only() {
+        let at = |base_url: &str| ResolvedProvider {
+            name: "p".to_string(),
+            protocol: WireProtocol::OpenAiCompat,
+            base_url: base_url.to_string(),
+            api_key: String::new(),
+            model: "m".to_string(),
+        };
+        for url in [
+            "http://localhost:11434/v1",
+            "http://LOCALHOST/v1",
+            "http://127.0.0.1:8080",
+            "http://[::1]:11434/v1",
+            "http://0.0.0.0:1234",
+            "http://host.docker.internal:11434/v1",
+        ] {
+            assert!(at(url).is_local(), "{url}");
+        }
+        for url in [
+            "http://localhost.evil.com/v1",
+            "https://127.0.0.1.nip.io/v1",
+            "http://evil.com/?x=://localhost",
+            "http://user@evil.com#://127.0.0.1",
+            "https://api.openai.com/v1",
+            "not a url",
+        ] {
+            assert!(!at(url).is_local(), "{url}");
+        }
     }
 
     #[test]
@@ -622,6 +723,8 @@ mod tests {
     #[test]
     fn synthetic_local_only_route_rejects_remote_endpoint() {
         let mut cfg = base_config();
+        // The global key only backs the global provider, so make that openai.
+        cfg.llm_provider = "openai".to_string();
         cfg.llm_api_key = "synthetic-key".to_string();
         cfg.model_routes
             .insert("unsafe".to_string(), "openai/gpt-4o-mini".to_string());

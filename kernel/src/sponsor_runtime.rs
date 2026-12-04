@@ -291,6 +291,7 @@ fn cache_root() -> PathBuf {
         })
 }
 
+#[cfg(test)]
 pub fn smoke_request() -> SandboxRequest {
     SandboxRequest {
         backend: ExecutionBackend::Wasmer,

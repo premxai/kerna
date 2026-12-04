@@ -269,6 +269,39 @@
     .sandbox-box b{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;color:var(--violet-ink);font-size:var(--t-md);font-weight:600}
     .sandbox-box code{font-size:var(--t-xs)}
 
+    /* ---------- Privacy Gate ---------- */
+    .privacy{grid-column:span 12;max-height:none}
+    .privacy-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr);gap:24px}
+    .pg-title{margin-bottom:10px;color:var(--ink-3);font-size:var(--t-xs);font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+    .pg-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+    .pg-kpi{padding:14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface-2)}
+    .pg-kpi span{display:block;color:var(--ink-3);font-size:var(--t-sm)}
+    .pg-kpi strong{display:block;margin-top:4px;font-size:var(--t-3xl);line-height:1.1;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+    .pg-kpi small{display:block;margin-top:4px;color:var(--ink-4);font-size:var(--t-xs)}
+    .pg-kpi.good{border-color:var(--green-line);background:var(--green-soft)}.pg-kpi.good strong{color:var(--green-ink)}
+    .pg-kpi.bad{border-color:var(--red-line);background:var(--red-soft)}.pg-kpi.bad strong{color:var(--red-ink)}
+    .pg-bars{display:grid;gap:10px}
+    .pg-bar{display:grid;grid-template-columns:58px minmax(0,1fr) 32px;align-items:center;gap:10px}
+    .pg-bar b{font-family:var(--mono);font-size:var(--t-xs);font-weight:600;color:var(--ink-2)}
+    .pg-bar .n{text-align:right;font-variant-numeric:tabular-nums;color:var(--ink-2);font-size:var(--t-sm)}
+    .pg-track{height:12px;border-radius:999px;background:var(--surface-3);overflow:hidden}
+    .pg-fill{width:0;height:100%;border-radius:999px;transition:width .7s cubic-bezier(.2,.8,.2,1)}
+    .pg-split{display:flex;gap:2px;height:14px;border-radius:999px;overflow:hidden;background:var(--surface-3)}
+    .pg-split span{width:0;height:100%;transition:width .7s cubic-bezier(.2,.8,.2,1)}
+    .pg-legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;color:var(--ink-3);font-size:var(--t-xs)}
+    .pg-legend i{display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:2px;vertical-align:middle}
+    .pg-legend b{color:var(--ink);font-variant-numeric:tabular-nums}
+    .pg-timeline{display:grid;gap:6px;max-height:330px;overflow-y:auto;scrollbar-width:thin}
+    .pg-row{display:grid;grid-template-columns:58px minmax(0,1fr) auto;gap:10px;align-items:start;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface)}
+    .pg-row.blocked{border-color:var(--red-line);background:var(--red-soft)}
+    .pg-row.held{border-color:var(--amber-line);background:var(--amber-soft)}
+    .pg-row time{padding-top:2px;font-family:var(--mono);font-size:var(--t-xs);color:var(--ink-4)}
+    .pg-row strong{display:block;font-family:var(--mono);font-size:var(--t-sm);font-weight:600}
+    .pg-row small{display:block;margin-top:2px;color:var(--ink-3);font-size:var(--t-xs);line-height:1.45}
+    @media(max-width:1200px){.privacy-layout{grid-template-columns:repeat(2,minmax(0,1fr))}.privacy-layout>:last-child{grid-column:span 2}}
+    @media(max-width:760px){.privacy-layout{grid-template-columns:1fr}.privacy-layout>:last-child{grid-column:auto}}
+    @media(prefers-reduced-motion:reduce){.pg-fill,.pg-split span{transition:none}}
+
     /* ---------- Responsive ---------- */
     @media(max-width:1200px){
       .app{grid-template-columns:216px minmax(0,1fr)}
@@ -329,6 +362,7 @@
       <div class="nav-label">Session</div>
       <nav>
         <a class="nav-item active" href="#overview"><svg class="icon"><use href="#i-dashboard"/></svg>Overview</a>
+        <a class="nav-item" href="#privacy"><svg class="icon"><use href="#i-lock"/></svg>Privacy Gate</a>
         <a class="nav-item" href="#routing"><svg class="icon"><use href="#i-route"/></svg>Routing</a>
         <a class="nav-item" href="#comparison"><svg class="icon"><use href="#i-spark"/></svg>Shadow compare</a>
         <a class="nav-item" href="#approvals"><svg class="icon"><use href="#i-shield"/></svg>Approvals</a>
@@ -350,6 +384,7 @@
         </div>
         <div id="metrics" class="metrics" aria-live="polite"></div>
         <div class="grid">
+          <section id="privacy" class="card privacy"><div class="card-head"><div class="title-wrap"><span class="title-icon"><svg class="icon"><use href="#i-lock"/></svg></span><div><h2>Privacy Gate</h2><p>The agent works with tokens such as [EMAIL_1]. SSNs, cards and keys never leave, even with approval.</p></div></div><span id="privacy-mode" class="pill blue">Loading</span></div><div id="privacy-body" class="card-body" aria-live="polite"><div class="empty">Reading the audit log…</div></div></section>
           <section id="routing" class="card route-hero"><div class="card-head"><div class="title-wrap"><span class="title-icon"><svg class="icon"><use href="#i-route"/></svg></span><div><h2>Routing &amp; model selection</h2><p>The first decision is persisted before any provider receives the task.</p></div></div><span id="routing-state" class="pill blue">Awaiting task</span></div><div id="routing-card" class="card-body"></div></section>
           <section id="approvals" class="card approvals-card"><div class="card-head"><div class="title-wrap"><span class="title-icon"><svg class="icon"><use href="#i-shield"/></svg></span><div><h2>Policy &amp; approvals</h2><p>Exact, expiring, one-time authority.</p></div></div><span id="approval-count" class="pill good">0 pending</span></div><div id="approvals-list" class="card-body"></div></section>
           <section id="comparison" class="card comparison"><div class="card-head"><div class="title-wrap"><span class="title-icon"><svg class="icon"><use href="#i-spark"/></svg></span><div><h2>Primary ↔ shadow comparison</h2><p>The same request runs twice; only the primary can receive governed tool authority.</p></div></div><span class="pill purple">No shadow side effects</span></div><div id="comparison-body" class="card-body"></div></section>
@@ -396,7 +431,34 @@
     async function exportEvidence(){const r=await fetch('/api/v1/dashboard/evidence');if(!r.ok){alert(await r.text());return}const blob=new Blob([JSON.stringify(await r.json(),null,2)],{type:'application/json'});const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='kerna-evidence-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';link.click();URL.revokeObjectURL(link.href)}
     async function viewReceipt(id){const receipt=(latest?.receipts||[]).find(r=>r.call_id===id);if(!receipt)return;location.hash='audit';document.querySelector('#trace').textContent='Loading audit…';try{const r=await fetch('/api/v1/dashboard/traces/'+encodeURIComponent(receipt.task_id));if(!r.ok)throw new Error(await r.text());const detail=await r.json();document.querySelector('#trace').textContent=JSON.stringify({selected_receipt:receipt,receipt_chain:(detail.receipt_chain||[]).filter(e=>e.call_id===id),task_events:detail.events||[],related_receipts:detail.receipts||[]},null,2)}catch(e){document.querySelector('#trace').textContent=JSON.stringify({selected_receipt:receipt,error:e.message},null,2)}document.querySelector('#audit').scrollIntoView({behavior:'smooth',block:'start'})}
     async function trace(task){const r=await fetch('/api/v1/dashboard/traces/'+encodeURIComponent(task));document.querySelector('#trace').textContent=r.ok?JSON.stringify(await r.json(),null,2):await r.text();document.querySelector('.trace').scrollIntoView({behavior:'smooth',block:'start'})}
-    const events=new EventSource('/api/v1/dashboard/events');events.addEventListener('snapshot',(event)=>render(JSON.parse(event.data)));events.onerror=()=>{document.querySelector('#system-state').innerHTML='<span class="dot warn"></span>Reconnecting to Kerna'};loadWorkspace();loadReadiness();
+    let privacyTimer=null,privacyLast='',privacyDrawn=false;
+    function schedulePrivacy(){if(privacyTimer)return;privacyTimer=setTimeout(()=>{privacyTimer=null;loadPrivacy()},700)}
+    async function loadPrivacy(){try{const r=await fetch('/api/v1/dashboard/privacy');if(!r.ok)throw new Error(await r.text());const text=await r.text();if(text===privacyLast)return;privacyLast=text;renderPrivacy(JSON.parse(text))}catch(e){document.querySelector('#privacy-body').innerHTML='<div class="error">Privacy report unavailable: '+esc(e.message)+'</div>'}}
+    function renderPrivacy(d){
+      const mode=d.available?d.report.privacy_mode:(d.privacy_mode||'off');const pill=document.querySelector('#privacy-mode');
+      pill.className='pill '+(mode==='redact'?'good':mode==='observe'?'warn':'bad');pill.textContent=mode==='redact'?'Enforcing':mode==='observe'?'Observe only':'Privacy Gate off';
+      const body=document.querySelector('#privacy-body');
+      if(!d.available){body.innerHTML='<div class="empty">No gateway session yet. Run <code>python -I examples/privacy-gate/demo.py</code>, or point a client at <code>kerna gateway</code>.</div>';return}
+      const r=d.report,red=r.redacted||{},total=Object.values(red).reduce((a,b)=>a+b,0);
+      const kpi=(label,value,foot,cls)=>'<div class="pg-kpi '+(cls||'')+'"><span>'+esc(label)+'</span><strong>'+esc(value)+'</strong><small>'+esc(foot)+'</small></div>';
+      const kpis=kpi('Values redacted',total,'the agent saw tokens only','')
+        +kpi('Egress blocked',r.blocked_by_privacy,r.egress_blocked_never_releasable+' carried an SSN, card or key',r.blocked_by_privacy?'bad':'')
+        +kpi('Released after approval',r.values_released_after_approval,r.approvals.approved_and_used+' approval(s) used · '+r.approvals.rejected+' rejected','')
+        +kpi('Raw values at rest',r.raw_values_at_rest===0?'0 ✓':r.raw_values_at_rest,r.events_scanned+' events re-scanned',r.raw_values_at_rest===0?'good':'bad');
+      const colours={EMAIL:'var(--blue)',PHONE:'var(--violet)',SSN:'var(--red)',CARD:'var(--amber)',SECRET:'var(--accent)'};
+      const kinds=Object.entries(red).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])),max=Math.max(1,...kinds.map((k)=>k[1]));
+      const bars=kinds.length?kinds.map(([k,n])=>'<div class="pg-bar"><b>'+esc(k)+'</b><div class="pg-track" role="img" aria-label="'+esc(k)+': '+n+' redacted"><div class="pg-fill" data-w="'+(n/max*100).toFixed(1)+'%" style="background:'+(colours[k]||'var(--ink-3)')+'"></div></div><span class="n">'+n+'</span></div>').join(''):'<div class="empty">Nothing redacted yet.</div>';
+      const parts=[['Allowed',r.allowed,'var(--green)'],['Approved',r.approved,'var(--blue)'],['Held',r.held,'var(--amber)'],['Blocked',r.blocked_by_privacy,'var(--red)'],['Denied',r.denied_by_policy,'var(--ink-4)']],calls=Math.max(1,r.calls);
+      const split='<div class="pg-split" role="img" aria-label="Decisions for '+r.calls+' governed calls">'+parts.filter((p)=>p[1]).map(([l,n,c])=>'<span title="'+esc(l)+': '+n+'" data-w="'+(n/calls*100).toFixed(1)+'%" style="background:'+c+'"></span>').join('')+'</div><div class="pg-legend">'+parts.map(([l,n,c])=>'<span><i style="background:'+c+'"></i>'+esc(l)+' <b>'+n+'</b></span>').join('')+'</div>';
+      const tone={allowed:'good',approved:'good',held:'warn',blocked_by_privacy:'bad',denied_by_policy:'bad',failed:'bad',unfinished:'blue'};
+      const label={allowed:'Allowed',approved:'Approved',held:'Held',blocked_by_privacy:'Blocked',denied_by_policy:'Denied',failed:'Failed',unfinished:'Open'};
+      const rows=(r.timeline||[]).slice(-16).reverse().map((c)=>'<div class="pg-row'+(c.outcome==='blocked_by_privacy'?' blocked':c.outcome==='held'?' held':'')+'"><time>'+esc(c.time)+'</time><div><strong>'+esc(c.tool)+'</strong><small>'+esc((c.notes||[]).join(' · ')||'no sensitive data')+'</small></div><span class="pill '+(tone[c.outcome]||'blue')+'">'+esc(label[c.outcome]||c.outcome)+'</span></div>').join('')||'<div class="empty">No governed calls yet.</div>';
+      body.innerHTML='<div class="privacy-layout"><div><div class="pg-title">This session</div><div class="pg-kpis">'+kpis+'</div></div><div><div class="pg-title">Redacted by kind</div><div class="pg-bars">'+bars+'</div><div class="pg-title" style="margin-top:20px">Decisions · '+r.calls+' governed calls</div>'+split+'</div><div><div class="pg-title">Latest calls · newest first (UTC)</div><div class="pg-timeline">'+rows+'</div></div></div>';
+      const grow=()=>body.querySelectorAll('[data-w]').forEach((e)=>{e.style.width=e.dataset.w});
+      if(privacyDrawn){body.querySelectorAll('.pg-fill,.pg-split span').forEach((e)=>{e.style.transition='none'});grow()}else{requestAnimationFrame(()=>requestAnimationFrame(grow))}
+      privacyDrawn=true;
+    }
+    const events=new EventSource('/api/v1/dashboard/events');events.addEventListener('snapshot',(event)=>{render(JSON.parse(event.data));schedulePrivacy()});events.onerror=()=>{document.querySelector('#system-state').innerHTML='<span class="dot warn"></span>Reconnecting to Kerna'};loadWorkspace();loadReadiness();loadPrivacy();
   </script>
 </body>
 </html>

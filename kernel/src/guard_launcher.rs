@@ -156,6 +156,7 @@ pub async fn readiness_ok(demo: bool, repo: Option<&Path>) -> bool {
         .all(|check| !check.required || check.status == "ready")
 }
 
+#[allow(clippy::vec_init_then_push)]
 pub async fn doctor_checks(demo: bool, repo: Option<&Path>) -> Vec<DoctorCheck> {
     let mut checks = Vec::new();
     checks.push(command_check("Git", "git", &["--version"], true));

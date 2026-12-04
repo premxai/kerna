@@ -1,0 +1,24 @@
+{
+  "benchmark": "Kerna MCP stdio restart soak",
+  "version": 1,
+  "sourceRevision": "1bf3917345d381924abea03ad18222ebfaff085c",
+  "executedAt": "2026-12-04T21:02:01.568Z",
+  "environment": {
+    "operatingSystem": "win32 10.0.26300",
+    "architecture": "x64",
+    "cpuModel": "AMD Ryzen 9 5900HX with Radeon Graphics        "
+  },
+  "configuration": {
+    "processRuns": 120,
+    "toolCallsPerRun": 20,
+    "expectedToolCalls": 2400,
+    "scope": "Repeated Kerna process startup, built-in MockMCP child-process spawn, initialize, discovery, echo calls, and clean process exit. Excludes scheduler, provider, network, and model behavior."
+  },
+  "result": {
+    "successfulRuns": 120,
+    "failedRuns": 0,
+    "completedToolCalls": 2400,
+    "durationMs": 6889.689,
+    "failures": []
+  }
+}

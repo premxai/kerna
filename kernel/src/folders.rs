@@ -75,6 +75,15 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(candidate)
 }
 
+/// True when `path` is the root folder itself (e.g. `""`, `"."`, `"./"`, or a
+/// symlink back to the root). Destructive ops must never act on the root.
+pub fn is_root_path(root: &Path, path: &Path) -> bool {
+    match (root.canonicalize(), path.canonicalize()) {
+        (Ok(root), Ok(path)) => root == path,
+        _ => root.components().eq(path.components()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

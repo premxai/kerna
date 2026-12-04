@@ -403,6 +403,11 @@ pub struct Config {
     #[serde(default)]
     pub workspace: WorkspaceConfig,
 
+    /// Kerna Privacy Gate (`[privacy]`): pseudonymise sensitive values in tool
+    /// results and refuse egress of sensitive data. Off unless configured.
+    #[serde(default)]
+    pub privacy: crate::pii::PrivacyConfig,
+
     // Budget Envelope (Phase 1)
     #[serde(default = "default_max_runtime_seconds")]
     pub max_runtime_seconds: u64,
@@ -474,6 +479,7 @@ impl Default for Config {
             allow_dynamic_installs: false,
             presets: std::collections::HashMap::new(),
             workspace: WorkspaceConfig::default(),
+            privacy: crate::pii::PrivacyConfig::default(),
             max_runtime_seconds: default_max_runtime_seconds(),
             max_tool_calls: default_max_tool_calls(),
             max_llm_calls: default_max_llm_calls(),

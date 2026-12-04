@@ -22,6 +22,8 @@ pub struct ActionCandidate {
     pub arguments: Value,
 }
 
+// Streaming parser API is exercised by tests; not yet wired into the live relay.
+#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamItem {
     Bytes(Vec<u8>),
@@ -118,12 +120,16 @@ struct PendingAction {
     custom: bool,
 }
 
+// Streaming parser API is exercised by tests; not yet wired into the live relay.
+#[allow(dead_code)]
 pub struct ActionStreamParser {
     protocol: Protocol,
     decoder: SseDecoder,
     pending: HashMap<u64, PendingAction>,
 }
 
+// Streaming parser API is exercised by tests; not yet wired into the live relay.
+#[allow(dead_code)]
 impl ActionStreamParser {
     pub fn new(protocol: Protocol) -> Self {
         Self {

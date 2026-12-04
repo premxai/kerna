@@ -410,6 +410,8 @@ pub struct PolicyDecision {
     pub reason: String,
 }
 
+// Receipt/approval vocabulary; only serialized in tests so far.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
@@ -418,6 +420,8 @@ pub enum ApprovalDecision {
     Expired,
 }
 
+// Receipt/approval vocabulary; only serialized in tests so far.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiptEvent {

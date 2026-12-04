@@ -167,7 +167,7 @@ async fn handle_demo_sandbox(
     Json(args): Json<Value>,
 ) -> axum::response::Response {
     // This endpoint has no unauthenticated mode, even for loopback servers.
-    if state.auth_token.is_none() || !is_authorized(&state, &headers) {
+    if !relay_is_authorized(&state, &headers) {
         return error_response(
             StatusCode::UNAUTHORIZED,
             "Missing sandbox session credential",
@@ -341,7 +341,7 @@ async fn handle_guard_anthropic(
     headers: HeaderMap,
     body: Bytes,
 ) -> axum::response::Response {
-    if !is_authorized(&state, &headers) {
+    if !relay_is_authorized(&state, &headers) {
         return error_response(
             StatusCode::UNAUTHORIZED,
             "Missing or invalid session token.",
@@ -439,7 +439,7 @@ async fn handle_guard_anthropic(
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
     let mut request = client
-        .post(provider_url(&base, "v1/messages"))
+        .post(provider_url(base, "v1/messages"))
         .header(header::CONTENT_TYPE, "application/json")
         .header("x-api-key", key)
         .header("anthropic-version", "2023-06-01")
@@ -660,7 +660,7 @@ async fn handle_guard_openai(
     headers: HeaderMap,
     body: Bytes,
 ) -> axum::response::Response {
-    if !is_authorized(&state, &headers) {
+    if !relay_is_authorized(&state, &headers) {
         return error_response(
             StatusCode::UNAUTHORIZED,
             "Missing or invalid session token.",
@@ -872,6 +872,7 @@ fn upstream_response(
     response
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn relay_anthropic(
     mut upstream: reqwest::Response,
     policy: Arc<GuardPolicy>,
@@ -996,6 +997,7 @@ async fn relay_anthropic(
 /// response. Preserve that retry shape exactly for ordinary text responses.
 /// A non-streaming tool action cannot be paused for an approval, so it fails
 /// closed rather than ever reaching the agent client.
+#[allow(clippy::too_many_arguments)]
 async fn relay_anthropic_json(
     upstream: reqwest::Response,
     policy: Arc<GuardPolicy>,
@@ -1490,6 +1492,7 @@ pub async fn start_dashboard_server(
         .route("/api/v1/dashboard/evidence", get(dashboard_evidence))
         .route("/api/v1/dashboard/receipts", get(dashboard_receipts))
         .route("/api/v1/dashboard/approvals", get(dashboard_approvals))
+        .route("/api/v1/dashboard/privacy", get(dashboard_privacy))
         .route("/api/v1/dashboard/containment", get(dashboard_containment))
         .route("/api/v1/dashboard/models", get(dashboard_models))
         .route("/api/v1/dashboard/readiness", get(dashboard_readiness))
@@ -1904,6 +1907,24 @@ async fn dashboard_approvals(State(state): State<DashboardState>) -> Json<Value>
     Json(json!({"approvals": approvals}))
 }
 
+/// The Privacy Gate report for the latest gateway session: the same data
+/// `kerna privacy report --json` prints, so the two views cannot disagree.
+/// It holds counts, kinds and tokens only.
+async fn dashboard_privacy(State(state): State<DashboardState>) -> Json<Value> {
+    let mode = crate::privacy_report::privacy_mode(&state.app.config);
+    match crate::privacy_report::load(&state.app.memory, None, false) {
+        Ok(sessions) => Json(json!({
+            "available": true,
+            "report": crate::privacy_report::build(&sessions, &mode),
+        })),
+        Err(error) => Json(json!({
+            "available": false,
+            "privacy_mode": mode,
+            "reason": error.to_string(),
+        })),
+    }
+}
+
 async fn dashboard_containment(State(state): State<DashboardState>) -> Json<Value> {
     let containment = state.app.config.mcp_servers.iter().filter(|plugin| plugin.enabled).map(|plugin| json!({
         "name": plugin.name,
@@ -2271,7 +2292,7 @@ fn demo_case_matrix() -> Value {
     ])
 }
 
-/// Constant-time-ish bearer check. Returns true when auth is satisfied.
+/// Constant-time bearer check. Returns true when auth is satisfied.
 fn is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(expected) = &state.auth_token else {
         return true; // No token configured → loopback-only, open.
@@ -2281,7 +2302,25 @@ fn is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
-    !presented.is_empty() && presented == expected
+    !presented.is_empty() && token_eq(presented, expected)
+}
+
+/// Routes that spend brokered provider keys or run code have no open mode: they
+/// require a configured token even on loopback, so no local process can use them.
+fn relay_is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    state.auth_token.is_some() && is_authorized(state, headers)
+}
+
+/// Compare SHA-256 digests with an xor fold so timing leaks neither length nor prefix.
+fn token_eq(presented: &str, expected: &str) -> bool {
+    let (a, b) = (
+        Sha256::digest(presented.as_bytes()),
+        Sha256::digest(expected.as_bytes()),
+    );
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 async fn handle_chat_completion(
@@ -2365,6 +2404,41 @@ mod tests {
     use super::*;
     use crate::memory::MemoryEngine;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn provider_relays_require_a_session_token_even_without_token_config() {
+        for token in [None, Some("session-credential".to_string())] {
+            let state = AppState {
+                config: Config::default(),
+                guard_policy: Arc::new(GuardPolicy::balanced()),
+                memory: Arc::new(MemoryEngine::new(":memory:").unwrap()),
+                mcp_registry: Arc::new(Mutex::new(McpRegistry::new())),
+                worktree_baseline: "test-baseline".into(),
+                auth_token: token,
+                route_mode: RouteMode::Cloud,
+                shadow_enabled: false,
+                anthropic_api_key: Some(Arc::new("never-used".to_string())),
+                route_decisions: Arc::new(Mutex::new(HashMap::new())),
+            };
+            let mut wrong = HeaderMap::new();
+            wrong.insert(
+                "authorization",
+                "Bearer session-credentiaX".parse().unwrap(),
+            );
+            for headers in [HeaderMap::new(), wrong] {
+                let response =
+                    handle_guard_anthropic(State(state.clone()), headers.clone(), Bytes::new())
+                        .await;
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                let response =
+                    handle_guard_openai(State(state.clone()), headers, Bytes::new()).await;
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            }
+        }
+        assert!(token_eq("abc", "abc"));
+        assert!(!token_eq("abc", "abd"));
+        assert!(!token_eq("abc", "abcd"));
+    }
 
     #[tokio::test]
     async fn demo_sandbox_denials_have_auditable_receipts_on_both_routes() {

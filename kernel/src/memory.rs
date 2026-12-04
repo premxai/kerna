@@ -626,6 +626,19 @@ impl MemoryEngine {
             .map_err(Into::into)
     }
 
+    /// (id, tool, status) of every approval requested in a task, oldest first.
+    pub fn approval_statuses(&self, task_id: &str) -> Result<Vec<(String, String, String)>> {
+        let conn = self.get_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, tool, status FROM pending_approvals WHERE task_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![task_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
     pub fn decide_pending_approval(&self, id: &str, approved: bool) -> Result<bool> {
         let conn = self.get_conn();
         let status = if approved { "approved" } else { "denied" };
@@ -786,6 +799,7 @@ impl MemoryEngine {
     /// Record the browser's decision before making an approved row visible to the stream.
     /// Generic legacy approvals still use `decide_pending_approval` and are not mixed with this
     /// guard-only path.
+    #[allow(clippy::type_complexity)]
     pub fn decide_guard_approval(&self, id: &str, approved: bool) -> Result<bool> {
         let conn = self.get_conn();
         let row: Option<(
@@ -1053,6 +1067,7 @@ impl MemoryEngine {
 
     /// Correlate a later Anthropic `tool_result` to the released action without storing its
     /// content. Only a released action can advance to result_observed.
+    #[allow(clippy::type_complexity)]
     pub fn observe_guard_result(&self, session_id: &str, call_id: &str) -> Result<bool> {
         let conn = self.get_conn();
         let row: Option<(

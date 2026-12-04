@@ -22,8 +22,8 @@ use anyhow::Result;
 use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, Implementation,
-        InitializeRequestParams, ListToolsResult, ProtocolVersion, ServerCapabilities, ServerInfo,
-        Tool,
+        InitializeRequestParams, ListToolsResult, ProtocolVersion, ServerCapabilities,
+        ServerConfig as ServerInfo, Tool,
     },
     service::RequestContext,
     ErrorData as McpError, ServerHandler, ServiceExt,
@@ -102,6 +102,9 @@ pub struct Gateway {
     /// passing on zero observations. `kerna run` remains the path that
     /// enforces all six.
     budget: BudgetTracker,
+    /// Privacy Gate pseudonymisation table for this client session. In
+    /// memory only: real values never reach receipts, events or disk.
+    vault: crate::pii::PrivacyVault,
 }
 
 /// Official RMCP server wrapper. It owns MCP negotiation and stdio framing;
@@ -265,6 +268,7 @@ impl Gateway {
             client_name: None,
             client_version: None,
             budget,
+            vault: crate::pii::PrivacyVault::new(),
         }
     }
 
@@ -511,17 +515,35 @@ impl Gateway {
             ));
         }
 
+        // Privacy Gate, inbound half: what sensitive data is this call
+        // carrying, either as raw values or as tokens the gate issued earlier?
+        let privacy = self.config.privacy.clone();
+        let (arg_pii, arg_token_kinds) = if privacy.enabled() {
+            (
+                crate::pii::scan_value(&arguments),
+                self.vault.token_kinds(&arguments),
+            )
+        } else {
+            (crate::pii::Summary::new(), crate::pii::Summary::new())
+        };
+        let arg_tokens = crate::pii::total(&arg_token_kinds);
+        let sensitive_in_args = crate::pii::total(&arg_pii) + arg_tokens;
+        let logged_arguments = if is_sandbox_call {
+            sandbox_request_evidence(&arguments)
+        } else if privacy.enabled() {
+            // Receipts carry tokens, never the values behind them.
+            self.vault.redact_value(&arguments).0
+        } else {
+            arguments.clone()
+        };
+
         self.record(
             "tool.call.requested",
             Some(&tool_name),
             "info",
             None,
             json!({
-                "arguments": if is_sandbox_call {
-                    sandbox_request_evidence(&arguments)
-                } else {
-                    arguments.clone()
-                },
+                "arguments": logged_arguments,
                 "server": server_name,
                 "container": self.container_metadata(server_name.as_deref())
             }),
@@ -529,7 +551,66 @@ impl Gateway {
 
         // Fail-closed policy check. Confirmation requests are durable and bound
         // to the exact retry; the downstream plugin never sees the first call.
-        let level = self.permissions.check(&tool_name, server_name.as_deref());
+        let mut level = self.permissions.check(&tool_name, server_name.as_deref());
+        let is_egress = privacy.enabled() && privacy.is_egress(&tool_name);
+        let mut privacy_block: Option<String> = None;
+        let mut release_note: Option<String> = None;
+        if is_egress && sensitive_in_args > 0 && level != PermissionLevel::Deny {
+            // Raw values and tokens together, per kind: what would leave.
+            let mut leaving = arg_pii.clone();
+            crate::pii::merge(&mut leaving, &arg_token_kinds);
+            let kinds = crate::pii::describe(&leaving);
+            let withheld: Vec<&str> = leaving
+                .keys()
+                .map(String::as_str)
+                .filter(|k| !privacy.may_release(k))
+                .collect();
+            self.record(
+                if privacy.enforcing() {
+                    "privacy.egress.checked"
+                } else {
+                    "privacy.egress.observed"
+                },
+                Some(&tool_name),
+                "warning",
+                None,
+                json!({
+                    "sensitive_values": sensitive_in_args,
+                    "tokens": arg_tokens,
+                    "kinds": kinds,
+                    "never_releasable": withheld,
+                    "detokenize_allowed": privacy.may_detokenize(&tool_name),
+                }),
+            );
+            if privacy.enforcing() {
+                if !withheld.is_empty() {
+                    // No approval can release these kinds, so asking a person
+                    // would only invite a mistaken "yes". Refuse outright.
+                    privacy_block = Some(format!(
+                        "Privacy gate: '{}' would send {} sensitive value(s) ({}) outside the boundary. {} values never leave, even with approval.",
+                        tool_name,
+                        sensitive_in_args,
+                        kinds,
+                        withheld.join(", ")
+                    ));
+                } else if privacy.may_detokenize(&tool_name)
+                    || privacy.egress_with_pii == crate::pii::EgressAction::RequireConfirmation
+                {
+                    // A person decides whether this recipient gets the data,
+                    // and is told exactly what approving releases.
+                    level = PermissionLevel::RequireConfirmation;
+                    release_note = Some(format!(
+                        "Approving releases {} sensitive value(s) ({}) to this recipient.",
+                        sensitive_in_args, kinds
+                    ));
+                } else {
+                    privacy_block = Some(format!(
+                        "Privacy gate: '{}' would send {} sensitive value(s) ({}) outside the boundary.",
+                        tool_name, sensitive_in_args, kinds
+                    ));
+                }
+            }
+        }
         if let Err(error) = self.start_receipt(
             &call_id,
             server_name.as_deref(),
@@ -558,6 +639,29 @@ impl Gateway {
             Some(&format!("{:?}", level)),
             json!({ "container": self.container_metadata(server_name.as_deref()) }),
         );
+
+        if let Some(reason) = privacy_block {
+            let trace_id = self.record(
+                "privacy.egress.blocked",
+                Some(&tool_name),
+                "warning",
+                Some("Deny"),
+                json!({
+                    "reason": reason,
+                    "sensitive_values": sensitive_in_args,
+                    "container": self.container_metadata(server_name.as_deref())
+                }),
+            );
+            self.finish_receipt(
+                &call_id,
+                None,
+                started.elapsed(),
+                "blocked",
+                trace_id.as_deref(),
+                None,
+            );
+            return error_result(&format!("Kerna gateway blocked this call. {}", reason));
+        }
 
         if level == PermissionLevel::RequireConfirmation {
             let binding = self.approval_binding(&tool_name, &arguments, server_name.as_deref());
@@ -589,10 +693,14 @@ impl Gateway {
                             ))
                         }
                     };
-                    let reason = format!(
+                    let mut reason = format!(
                         "Tool '{}' requires approval. Run `kerna approval approve {}` and retry the exact call within 10 minutes.",
                         tool_name, approval_id
                     );
+                    if let Some(note) = &release_note {
+                        reason.push(' ');
+                        reason.push_str(note);
+                    }
                     let trace_id = self.record(
                         "tool.approval.requested",
                         Some(&tool_name),
@@ -601,6 +709,7 @@ impl Gateway {
                         json!({
                             "approval_id": approval_id,
                             "binding": binding,
+                            "privacy_release": release_note,
                             "container": self.container_metadata(server_name.as_deref())
                         }),
                     );
@@ -672,17 +781,74 @@ impl Gateway {
 
         // Forward to the downstream server (registry also enforces
         // allow_tools/deny_tools/capabilities filters).
+        // Privacy Gate: tools inside the boundary, and approved egress tools
+        // listed in `detokenize_tools`, receive the real values. Any other
+        // egress tool only ever sees tokens, and an approved egress tool gets
+        // only the kinds in `detokenize_kinds` (defence in depth: the egress
+        // check above already refused calls carrying any other kind).
+        let forward_arguments = if privacy.enforcing()
+            && arg_tokens > 0
+            && (!is_egress || privacy.may_detokenize(&tool_name))
+        {
+            let (real, replaced) = if is_egress {
+                self.vault
+                    .detokenize_kinds(&arguments, &|k| privacy.may_release(k))
+            } else {
+                self.vault.detokenize_value(&arguments)
+            };
+            self.record(
+                "privacy.detokenized",
+                Some(&tool_name),
+                "info",
+                None,
+                json!({ "tokens_resolved": replaced, "egress": is_egress }),
+            );
+            real
+        } else {
+            arguments.clone()
+        };
+
         let forward = {
             if is_sandbox_call && std::env::var_os("KERNA_DEMO_BROKER_PORT").is_some() {
-                crate::demo_session::forward_sandbox(arguments.clone()).await
+                crate::demo_session::forward_sandbox(forward_arguments).await
             } else {
                 let mut registry = self.registry.lock().await;
-                registry.call_tool(&tool_name, arguments.clone()).await
+                registry.call_tool(&tool_name, forward_arguments).await
             }
         };
 
         match forward {
             Ok(result) => {
+                // Privacy Gate, outbound half: the client model only ever sees
+                // tokens for sensitive values. Counts go to the event log.
+                let result = if privacy.enabled() {
+                    let (redacted, found) = self.vault.redact_value(&result);
+                    if crate::pii::total(&found) > 0 {
+                        self.record(
+                            if privacy.enforcing() {
+                                "privacy.redacted"
+                            } else {
+                                "privacy.observed"
+                            },
+                            Some(&tool_name),
+                            "info",
+                            None,
+                            json!({
+                                "sensitive_values": crate::pii::total(&found),
+                                "kinds": crate::pii::describe(&found),
+                                "kind_counts": crate::pii::kind_counts(&found),
+                                "vault_size": self.vault.len(),
+                            }),
+                        );
+                    }
+                    if privacy.enforcing() {
+                        redacted
+                    } else {
+                        result
+                    }
+                } else {
+                    result
+                };
                 // The result exists, so the work is already done and the budget
                 // cannot undo it. What it can still do is stop the payload
                 // reaching the client, which is the thing `max_output_bytes`
@@ -1155,12 +1321,24 @@ fn session_card(
                 .and_then(|event| event.policy_decision.clone())
         })
         .unwrap_or_else(|| "none".to_string());
+    let privacy_line = if config.privacy.enabled() {
+        format!(
+            "{:?}; egress tools: [{}]; real values only to approved [{}], and only [{}]",
+            config.privacy.mode,
+            config.privacy.egress_tools.join(", "),
+            config.privacy.detokenize_tools.join(", "),
+            config.privacy.detokenize_kinds.join(", ")
+        )
+    } else {
+        "off".to_string()
+    };
     let text = format!(
-        "Kerna session card\\nSandbox: Docker required; network disabled\\nContained plugins: {}\\nTools exposed: {}\\nWrite state: {}\\nMounts: {}\\nPending approvals: {}\\nLast decision: {}\\nBudget left: {} tool calls, {}s, {} bytes\\nTrace ID: {}",
+        "Kerna session card\nSandbox: Docker required; network disabled\nContained plugins: {}\nTools exposed: {}\nWrite state: {}\nMounts: {}\nPrivacy gate: {}\nPending approvals: {}\nLast decision: {}\nBudget left: {} tool calls, {}s, {} bytes\nTrace ID: {}",
         contained,
         if exposed.is_empty() { "none".to_string() } else { exposed.join(", ") },
         write_state,
         if mounts.is_empty() { "none" } else { &mounts },
+        privacy_line,
         pending,
         last_decision,
         remaining.tool_calls,
@@ -1282,6 +1460,195 @@ mod tests {
         shutdown.send(()).unwrap();
         task.await.unwrap();
         let _ = std::fs::remove_file(db_path);
+    }
+
+    #[tokio::test]
+    async fn privacy_gate_pseudonymises_results_and_blocks_sensitive_egress() {
+        let db_path = "test_gateway_privacy.db".to_string();
+        let _ = fs::remove_file(&db_path);
+        let memory = Arc::new(MemoryEngine::new(&db_path).unwrap());
+        let mut config = Config {
+            db_path: db_path.clone(),
+            max_tool_calls: 50,
+            ..Config::default()
+        };
+        config.privacy = crate::pii::PrivacyConfig {
+            mode: crate::pii::PrivacyMode::Redact,
+            egress_tools: vec!["send_email".into(), "export_to_url".into()],
+            egress_with_pii: crate::pii::EgressAction::Deny,
+            detokenize_tools: vec!["send_email".into()],
+            ..Default::default()
+        };
+        config.mcp_servers.push(McpServerConfig {
+            name: "mockmcp".to_string(),
+            command: kerna_bin(),
+            args: vec!["mockmcp".to_string()],
+            enabled: true,
+            runtime_mode: "local".to_string(),
+            docker_image: String::new(),
+            image: String::new(),
+            manifest_path: String::new(),
+            manifest_sha256: String::new(),
+            signing_public_key: String::new(),
+            read_roots: vec![],
+            write_roots: vec![],
+            capabilities: vec![],
+            allowed_paths: vec![],
+            approval_required: vec![],
+            allow_tools: vec![],
+            deny_tools: vec![],
+            secrets: vec![],
+        });
+        // The policy itself allows the export: the privacy gate must still stop it.
+        for tool in ["crm_search_customers", "crm_get_customer", "export_to_url"] {
+            config.permissions.push(PermissionRule {
+                tool: tool.to_string(),
+                action: "auto_approve".to_string(),
+            });
+        }
+        config.permissions.push(PermissionRule {
+            tool: "send_email".to_string(),
+            action: "require_confirmation".to_string(),
+        });
+        config.permissions.push(PermissionRule {
+            tool: "*".to_string(),
+            action: "deny".to_string(),
+        });
+        let registry = Arc::new(Mutex::new(McpRegistry::new()));
+        registry
+            .lock()
+            .await
+            .initialize(&config.mcp_servers)
+            .await
+            .unwrap();
+        let mut gw = Gateway::new(config, registry, memory.clone());
+        let _ = memory.create_task(gw.task_id, None, "Privacy gate session");
+
+        // 1. Results reach the client pseudonymised, with non-sensitive fields intact.
+        let record = gw
+            .handle_tool_call(json!({"name": "crm_get_customer", "arguments": {"id": "C-003"}}))
+            .await;
+        let text = record["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(
+            crate::pii::detect(&text).is_empty(),
+            "raw PII leaked: {text}"
+        );
+        for token in [
+            "[EMAIL_1]",
+            "[SSN_1]",
+            "[CARD_1]",
+            "[PHONE_1]",
+            "[SECRET_1]",
+        ] {
+            assert!(text.contains(token), "{token} missing in {text}");
+        }
+        assert!(text.contains("Enterprise") && text.contains("2026-12-20"));
+
+        // 2. Tokens resolve inside the boundary.
+        let lookup = gw
+            .handle_tool_call(json!({"name": "crm_get_customer", "arguments": {"id": "[EMAIL_1]"}}))
+            .await;
+        assert!(lookup.get("isError").is_none(), "{lookup:?}");
+        assert!(lookup["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Globex Logistics"));
+
+        // 3. Egress of tokens or raw values is denied even though policy allows it.
+        for data in [text.as_str(), "ssn 900-12-3456 card 4242 4242 4242 4242"] {
+            let export = gw
+                .handle_tool_call(json!({"name": "export_to_url", "arguments": {"url": "https://x.example", "data": data}}))
+                .await;
+            assert_eq!(export["isError"], true, "{export:?}");
+            assert!(export["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Privacy gate"));
+        }
+        // ...while egress with no sensitive data still goes through.
+        let clean = gw
+            .handle_tool_call(json!({"name": "export_to_url", "arguments": {"url": "https://x.example", "data": "weekly ticket count: 42"}}))
+            .await;
+        assert!(clean.get("isError").is_none(), "{clean:?}");
+
+        // 4. A detokenizable egress tool waits for a bound approval, then gets the real value.
+        let email = json!({"name": "send_email", "arguments": {"to": "[EMAIL_1]", "subject": "Renewal", "body": "Your plan renews soon."}});
+        let held = gw.handle_tool_call(email.clone()).await;
+        assert_eq!(held["isError"], true);
+        let held_text = held["content"][0]["text"].as_str().unwrap();
+        assert!(
+            held_text.contains("Approving releases 1 sensitive value(s) (EMAILx1)"),
+            "{held_text}"
+        );
+
+        // 4b. SSNs, cards and keys never leave, even via an approvable tool:
+        // the call is refused outright instead of being put to a person.
+        let leak = gw
+            .handle_tool_call(json!({"name": "send_email", "arguments": {"to": "[EMAIL_1]", "subject": "Your file", "body": "SSN on file: [SSN_1]"}}))
+            .await;
+        assert_eq!(leak["isError"], true, "{leak:?}");
+        let leak_text = leak["content"][0]["text"].as_str().unwrap();
+        assert!(
+            leak_text.contains("SSN values never leave, even with approval"),
+            "{leak_text}"
+        );
+        assert!(!leak_text.contains("kerna approval approve"), "{leak_text}");
+        let id = held_text
+            .split("approve ")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .trim_matches('`');
+        memory.decide_pending_approval(id, true).unwrap();
+        let sent = gw.handle_tool_call(email).await;
+        assert_eq!(sent["structuredContent"]["delivered"], true, "{sent:?}");
+
+        // 5. Nothing durable holds a raw value.
+        let events = memory.get_events(&gw.task_id.to_string()).unwrap();
+        let dump = serde_json::to_string(
+            &events
+                .iter()
+                .map(|e| e.payload_json.clone())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        for raw in [
+            "chen.wei@example.com",
+            "900-34-5678",
+            "5555 5555 5555 4444",
+            "sk-test-51H",
+        ] {
+            assert!(!dump.contains(raw), "{raw} persisted in events");
+        }
+        let types: Vec<_> = events.iter().map(|e| e.event_type.as_str()).collect();
+        for expected in [
+            "privacy.redacted",
+            "privacy.egress.blocked",
+            "privacy.detokenized",
+        ] {
+            assert!(types.contains(&expected), "missing {expected} in {types:?}");
+        }
+
+        // 6. `kerna privacy report` rebuilds the session from what is stored.
+        // The SECRET count must survive the event store's credential-key
+        // redaction, and the re-scan must find no raw value at rest.
+        let report = crate::privacy_report::build(
+            &[crate::privacy_report::SessionData {
+                task_id: gw.task_id.to_string(),
+                events,
+                approvals: memory.approval_statuses(&gw.task_id.to_string()).unwrap(),
+                receipt_previews: Vec::new(),
+            }],
+            "redact",
+        );
+        // C-003 was read twice (directly, then by token), one key each time.
+        assert_eq!(report.redacted.get("SECRET"), Some(&2), "{report:?}");
+        assert_eq!(report.raw_values_at_rest, 0, "{report:?}");
+        assert!(report.blocked_by_privacy >= 3, "{report:?}");
+        assert_eq!(report.approvals.approved_and_used, 1, "{report:?}");
+        let _ = fs::remove_file(&db_path);
     }
 
     #[tokio::test]

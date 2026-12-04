@@ -22,7 +22,9 @@ mod models;
 mod onboarding;
 mod packs;
 mod permissions;
+mod pii;
 pub mod plugin_manifest;
+mod privacy_report;
 pub mod providers;
 mod registry;
 mod sandbox;
@@ -402,6 +404,12 @@ enum Commands {
         action: RoutineCommands,
     },
 
+    /// Privacy Gate reports: what was redacted, blocked and released
+    Privacy {
+        #[command(subcommand)]
+        action: PrivacyCommands,
+    },
+
     /// Inspect or decide pending local approval requests
     #[command(name = "approvals", visible_alias = "approval")]
     Approval {
@@ -609,6 +617,34 @@ pub enum RoutineCommands {
     Remove {
         #[arg(index = 1)]
         index: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum PrivacyCommands {
+    /// Summarise what the Privacy Gate did in a gateway session
+    Report {
+        /// Workspace that holds kerna.toml and kerna.db
+        #[arg(long, default_value = ".")]
+        workspace: std::path::PathBuf,
+        /// Task id of a gateway session, or "last" (default: the latest session)
+        #[arg(long)]
+        task: Option<String>,
+        /// Report on every gateway session in the workspace
+        #[arg(long, conflicts_with = "task")]
+        all: bool,
+        /// Print the report as JSON
+        #[arg(long)]
+        json: bool,
+        /// Number of most recent calls to list in the timeline
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+        /// Exit with status 1 if any raw sensitive value is stored in the audit log
+        #[arg(long)]
+        check: bool,
+        /// Plain output without colours
+        #[arg(long)]
+        no_color: bool,
     },
 }
 
@@ -1364,7 +1400,8 @@ fn print_quick_help() {
     println!("  kerna sandbox                Run bounded Python in Wasmer");
     println!("  kerna replay <evidence.json> Open signed read-only evidence");
     println!("  kerna skills                 Show active governance capabilities");
-    println!("  kerna dashboard              Open the local control room\n");
+    println!("  kerna dashboard              Open the local control room");
+    println!("  kerna privacy report         What the Privacy Gate redacted, blocked, released\n");
     println!("Run `kerna advanced --help` for the legacy runtime command reference.");
 }
 
@@ -1516,6 +1553,46 @@ async fn async_main() -> Result<()> {
                 return Ok(());
             }
         },
+        Some(Commands::Privacy { action }) => match action {
+            PrivacyCommands::Report {
+                workspace,
+                task,
+                all,
+                json,
+                limit,
+                check,
+                no_color,
+            } => {
+                // Read-only: never create a database in the wrong folder.
+                std::env::set_current_dir(workspace).map_err(|error| {
+                    anyhow::anyhow!("cannot open workspace {}: {}", workspace.display(), error)
+                })?;
+                let config = Config::load();
+                if !std::path::Path::new(&config.db_path).exists() {
+                    anyhow::bail!(
+                        "no {} in {}; run this in a gateway workspace or pass --workspace",
+                        config.db_path,
+                        workspace.display()
+                    );
+                }
+                let memory = MemoryEngine::new(&config.db_path)?;
+                let sessions = privacy_report::load(&memory, task.as_deref(), *all)?;
+                let report =
+                    privacy_report::build(&sessions, &privacy_report::privacy_mode(&config));
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    if *no_color {
+                        console::set_colors_enabled(false);
+                    }
+                    print!("{}", privacy_report::render(&report, *limit));
+                }
+                if *check && report.raw_values_at_rest > 0 {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+        },
         Some(Commands::Client { action }) => match action {
             ClientCommands::Config { client, workspace } => {
                 print!("{}", client::config(client, workspace)?);
@@ -1643,6 +1720,9 @@ async fn async_main() -> Result<()> {
         }
         Some(Commands::Client { .. }) => {
             unreachable!("client command returns before runtime setup")
+        }
+        Some(Commands::Privacy { .. }) => {
+            unreachable!("privacy command returns before runtime setup")
         }
         Some(Commands::Guard { .. }) => {
             unreachable!("guard command returns before runtime setup")

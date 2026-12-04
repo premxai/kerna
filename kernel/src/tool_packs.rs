@@ -131,6 +131,27 @@ pub fn get_tool_definitions() -> Vec<Value> {
 /// Resolve `args.root` (default: sandboxed workspace) and safely join
 /// `args.path` onto it, returning the joined path and whether the root is
 /// read-only. Rejects traversal/absolute paths and unknown root names.
+/// Reduce an artifact title to a plain file stem: only `[a-z0-9_-]`, no
+/// separators, `..`, drive letters or absolute paths; capped and never empty.
+fn artifact_file_stem(title: &str) -> String {
+    let mapped: String = title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem: String = mapped.trim_matches('_').chars().take(80).collect();
+    if stem.is_empty() {
+        "untitled".to_string()
+    } else {
+        stem
+    }
+}
+
 fn resolve_arg_path(
     args: &Value,
     config: &Config,
@@ -194,6 +215,17 @@ pub async fn execute_tool(
                     "This folder is granted read-only. Re-grant it with --read-write to allow deletes: kerna folders add <name> <path> --read-write"
                 ));
             }
+            let root_name = args["root"]
+                .as_str()
+                .unwrap_or(crate::folders::WORKSPACE_ROOT);
+            let (root, _) =
+                crate::folders::resolve_root(config, sandbox.get_workspace_root(), root_name)?;
+            if crate::folders::is_root_path(&root, &path) {
+                return Err(anyhow!(
+                    "Refusing to delete the root of '{}'; name a file or subfolder inside it.",
+                    root_name
+                ));
+            }
             if path.is_dir() {
                 std::fs::remove_dir_all(path)?;
             } else if path.exists() {
@@ -247,7 +279,7 @@ pub async fn execute_tool(
             let content = args["content"]
                 .as_str()
                 .ok_or_else(|| anyhow!("Missing content"))?;
-            let safe_title = title.replace(" ", "_").to_lowercase() + ".md";
+            let safe_title = artifact_file_stem(title) + ".md";
             let path = std::path::Path::new(&sandbox.get_workspace_root())
                 .join("artifacts")
                 .join(&safe_title);
@@ -356,6 +388,83 @@ mod tests {
         )
         .await;
         assert!(traversal.is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn write_markdown_title_cannot_escape_artifacts_dir() {
+        let base = std::env::temp_dir().join("kerna_artifact_title_test");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let sandbox = sandbox_in(&base);
+        let artifacts = base.join("artifacts");
+
+        for title in ["../../evil", "/etc/x", r"C:\x", "a/../../b", "..", ""] {
+            let res = execute_tool(
+                "artifact.write_markdown",
+                &json!({"title": title, "content": "x"}),
+                &sandbox,
+                &Config::default(),
+            )
+            .await
+            .unwrap();
+            let path = std::path::PathBuf::from(res["path"].as_str().unwrap());
+            assert_eq!(path.parent().unwrap(), artifacts, "title {title:?}");
+            assert!(path.exists(), "title {title:?}");
+        }
+        assert_eq!(artifact_file_stem("My Report"), "my_report");
+        assert_eq!(artifact_file_stem("../../evil"), "evil");
+        assert_eq!(artifact_file_stem(""), "untitled");
+        assert_eq!(artifact_file_stem(&"a".repeat(200)).len(), 80);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn fs_delete_refuses_to_wipe_the_root() {
+        let base = std::env::temp_dir().join("kerna_fsdelete_root_test");
+        let _ = std::fs::remove_dir_all(&base);
+        let sandbox_dir = base.join("sandbox");
+        let real = base.join("documents");
+        std::fs::create_dir_all(&sandbox_dir).unwrap();
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(sandbox_dir.join("keep.txt"), "x").unwrap();
+        std::fs::write(real.join("keep.txt"), "x").unwrap();
+
+        let mut config = Config::default();
+        config.folders.push(FolderGrant {
+            name: "docs".to_string(),
+            path: real.to_string_lossy().to_string(),
+            read_write: true,
+        });
+        let sandbox = sandbox_in(&sandbox_dir);
+
+        for root in ["workspace", "docs"] {
+            for path in ["", ".", "./", "./."] {
+                let res = execute_tool(
+                    "fs.delete",
+                    &json!({"root": root, "path": path}),
+                    &sandbox,
+                    &config,
+                )
+                .await;
+                assert!(res.is_err(), "root {root:?} path {path:?} must be refused");
+            }
+        }
+        assert!(sandbox_dir.join("keep.txt").exists());
+        assert!(real.join("keep.txt").exists());
+
+        // Deleting something inside the root still works.
+        execute_tool(
+            "fs.delete",
+            &json!({"root": "docs", "path": "keep.txt"}),
+            &sandbox,
+            &config,
+        )
+        .await
+        .unwrap();
+        assert!(!real.join("keep.txt").exists());
 
         let _ = std::fs::remove_dir_all(&base);
     }

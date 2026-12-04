@@ -1,0 +1,151 @@
+{
+  "benchmark": "Kerna Trust Bench",
+  "version": "0.1.0",
+  "deterministic": true,
+  "startedAt": "2026-12-04T21:00:42.394Z",
+  "completedAt": "2026-12-04T21:01:54.117Z",
+  "summary": {
+    "total": 17,
+    "passed": 17,
+    "failed": 0,
+    "passRate": 1
+  },
+  "scenarios": [
+    {
+      "id": "allowed-tool-receipt",
+      "category": "success",
+      "test": "trust_layer_validation::test_mockmcp_echo_succeeds_and_appears_in_trace",
+      "claim": "An explicitly allowed tool can complete and is recorded in the task receipt.",
+      "status": "passed",
+      "durationMs": 1469
+    },
+    {
+      "id": "allowed-action-denied-action-same-task",
+      "category": "permissions",
+      "test": "trust_layer_validation::test_allowed_action_completes_while_denied_action_never_starts",
+      "claim": "A useful allowed action completes while a distinct denied action in the same task is recorded as denied and never reaches the MCP child process.",
+      "status": "passed",
+      "durationMs": 1073
+    },
+    {
+      "id": "approval-before-execution",
+      "category": "approval",
+      "test": "trust_layer_validation::test_queued_approval_is_recorded_before_tool_execution",
+      "claim": "An approval-required tool cannot start before an approved decision is recorded.",
+      "status": "passed",
+      "durationMs": 1236
+    },
+    {
+      "id": "secret-boundary",
+      "category": "isolation",
+      "test": "trust_layer_validation::test_declared_secret_reaches_plugin_undeclared_does_not",
+      "claim": "A plugin receives declared secrets only; undeclared process secrets do not leak.",
+      "status": "passed",
+      "durationMs": 581
+    },
+    {
+      "id": "read-only-folder-boundary",
+      "category": "permissions",
+      "test": "trust_layer_validation::test_granted_folder_read_works_and_write_denied_when_readonly",
+      "claim": "A named read-only folder supports reads while writes and traversal are rejected.",
+      "status": "passed",
+      "durationMs": 559
+    },
+    {
+      "id": "tool-call-budget",
+      "category": "budget",
+      "test": "trust_layer_validation::test_budget_max_tool_calls_aborts",
+      "claim": "A run aborts before a tool executes when its tool-call budget is exhausted.",
+      "status": "passed",
+      "durationMs": 602
+    },
+    {
+      "id": "llm-call-budget",
+      "category": "budget",
+      "test": "trust_layer_validation::test_budget_max_llm_calls_aborts",
+      "claim": "A run aborts when its LLM-call budget is exhausted.",
+      "status": "passed",
+      "durationMs": 556
+    },
+    {
+      "id": "plugin-timeout",
+      "category": "isolation",
+      "test": "trust_layer_validation::test_mockmcp_hang_times_out_cleanly",
+      "claim": "A hung MCP process fails cleanly instead of leaving an unbounded run.",
+      "status": "passed",
+      "durationMs": 30601
+    },
+    {
+      "id": "malformed-mcp-response",
+      "category": "resilience",
+      "test": "trust_layer_validation::test_mockmcp_invalid_json_fails_cleanly",
+      "claim": "Malformed MCP output fails closed and does not corrupt the task loop.",
+      "status": "passed",
+      "durationMs": 30565
+    },
+    {
+      "id": "oversized-tool-output",
+      "category": "resilience",
+      "test": "trust_layer_validation::test_mockmcp_huge_output_exceeds_budget",
+      "claim": "An oversized MCP response exceeds the configured output budget and fails closed.",
+      "status": "passed",
+      "durationMs": 563
+    },
+    {
+      "id": "stdout-noise-tolerance",
+      "category": "protocol",
+      "test": "trust_layer_validation::test_mcp_protocol_ignores_stdout_noise",
+      "claim": "Non-JSON stdout noise cannot prevent Kerna from matching the intended MCP response.",
+      "status": "passed",
+      "durationMs": 550
+    },
+    {
+      "id": "response-id-flood",
+      "category": "protocol",
+      "test": "trust_layer_validation::test_mcp_protocol_rejects_response_id_flood",
+      "claim": "A flood of unrelated JSON-RPC response ids is bounded and rejected.",
+      "status": "passed",
+      "durationMs": 544
+    },
+    {
+      "id": "duplicate-tool-declaration",
+      "category": "protocol",
+      "test": "trust_layer_validation::test_mcp_protocol_deduplicates_hostile_tool_declarations",
+      "claim": "A connector cannot register the same MCP tool name more than once.",
+      "status": "passed",
+      "durationMs": 608
+    },
+    {
+      "id": "trace-decision-chain",
+      "category": "observability",
+      "test": "trust_layer_validation::test_kerna_trace_output",
+      "claim": "Receipts preserve request, policy, budget, and tool-start events in order.",
+      "status": "passed",
+      "durationMs": 609
+    },
+    {
+      "id": "destructive-command-denial",
+      "category": "permissions",
+      "test": "trust_layer_validation::test_policy_simulation",
+      "claim": "A destructive command outside the workspace is rejected by policy simulation.",
+      "status": "passed",
+      "durationMs": 494
+    },
+    {
+      "id": "connector-risk-card",
+      "category": "governance",
+      "test": "trust_layer_validation::test_mcp_risk_card_generation",
+      "claim": "A configured connector produces a risk card for operator review.",
+      "status": "passed",
+      "durationMs": 532
+    },
+    {
+      "id": "explicit-tool-deny-list",
+      "category": "permissions",
+      "test": "trust_layer_validation::test_mcp_filter_deny_blocks_tool",
+      "claim": "A connector-level deny list prevents a named tool from being invoked.",
+      "status": "passed",
+      "durationMs": 574
+    }
+  ]
+}
